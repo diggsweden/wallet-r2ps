@@ -18,7 +18,7 @@ testcontainers = []
 hsm-common = { path = "../hsm-common", features = ["openapi"] }
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
-rdkafka = { version = "0.39.0", features = ["cmake-build", "curl-static", "tokio"] }
+rdkafka = { version = "0.40.0", features = ["cmake-build", "curl-static", "tokio"] }
 redis = { version = "1.0", features = ["tokio-comp", "connection-manager", "sentinel"] }
 arc-swap = "1"
 serde = { version = "1.0", features = ["derive"] }
@@ -41,7 +41,7 @@ tower-http = { version = "0.7", features = ["trace"] }
 
 [dev-dependencies]
 uuid = { version = "=1.29.3", features = ["v4"] }
-rstest = "=0.28.0"
+rstest = "=0.29.0"
 tower = { version = "=0.5.3", features = ["util"] }
 testcontainers-modules = { version = "=0.15.0", features = ["kafka", "valkey"] }
 base64 = "=0.23.1"
