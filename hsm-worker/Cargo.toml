@@ -50,7 +50,7 @@ cryptoki = "0.12.0"
 opaque-ke = { version = "4.0.1", default-features = false, features = ["std"] }
 sha2 = "0.10.9"
 hkdf = "0.12"
-josekit = "0.10.3"
+josekit = "0.11.0"
 base64 = "0.23.0"
 p256 = { version = "0.13", default-features = false, features = [
     "ecdsa",
