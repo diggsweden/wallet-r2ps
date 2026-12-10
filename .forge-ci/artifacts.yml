@@ -41,36 +41,33 @@ artifacts:
 containers:
   - name: hsm-worker
     from: [wallet-r2ps]
-    image-name: diggsweden/wallet-r2ps/hsm-worker
+    tag-suffix: -hsm-worker
     container-file: hsm-worker/Containerfile
     context: .
     target: runtime
     platforms: linux/amd64,linux/arm64
     extract:
       binary:
-        target: export-binary
-        names: [hsm-worker, digg-hsm-keytool]
+        paths: [/hsm-worker, /usr/local/bin/digg-hsm-keytool]
 
   - name: wallet-bff
     from: [wallet-r2ps]
-    image-name: diggsweden/wallet-r2ps/wallet-bff
+    tag-suffix: -wallet-bff
     container-file: wallet-bff/Containerfile
     context: .
     target: runtime
     platforms: linux/amd64,linux/arm64
     extract:
       binary:
-        target: export-binary
-        names: [wallet-bff]
+        paths: [/wallet-bff]
 
   - name: integration-load-tests
     from: [wallet-r2ps]
-    image-name: diggsweden/wallet-r2ps/integration-load-tests
+    tag-suffix: -integration-load-tests
     container-file: integration-load-tests/Containerfile
     context: .
     target: runtime
     platforms: linux/amd64,linux/arm64
     extract:
       binary:
-        target: export-binary
-        names: [integration-load-tests]
+        paths: [/usr/local/bin/integration-load-tests]
