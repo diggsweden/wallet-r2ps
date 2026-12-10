@@ -4,7 +4,19 @@
 
 use tokio::sync::oneshot;
 
-use crate::domain::{HsmWorkerRequest, StateInitRequest, StateInitResponse};
+use crate::domain::{CachedResponse, HsmWorkerRequest, StateInitRequest, StateInitResponse};
+
+/// SPI port: completed worker responses shared between instances, so a poll
+/// (GET /hsm/v1/requests/{id}) can be answered by any instance, not only the
+/// one that sent the request and consumed its response.
+#[async_trait::async_trait]
+pub trait ResponseStorePort: Send + Sync {
+    async fn save(&self, response: &CachedResponse, ttl_seconds: u64);
+    /// `None` if the response is missing or the store is unreachable; the
+    /// caller then reports the request as still pending and the client polls
+    /// again.
+    async fn load(&self, request_id: &str) -> Option<CachedResponse>;
+}
 
 /// SPI port: load and save device state (JWS) in the state store.
 #[async_trait::async_trait]

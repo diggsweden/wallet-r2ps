@@ -12,8 +12,9 @@ pub use hsm_common::{
     StateInitRequest, StateInitResponse, Status,
 };
 
-/// Cached worker response stored in memory for polling.
-#[derive(Debug, Clone)]
+/// Cached worker response kept for polling, in memory and in the shared
+/// response store.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedResponse {
     pub request_id: String,
     pub state_jws: Option<String>,

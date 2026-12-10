@@ -9,9 +9,14 @@ use tokio::sync::oneshot;
 use tracing::{info, warn};
 
 use crate::application::port::incoming::ResponseUseCase;
-use crate::application::port::outgoing::DeviceStatePort;
+use crate::application::port::outgoing::{DeviceStatePort, ResponseStorePort};
 use crate::domain::{CachedResponse, HsmWorkerResponse};
 use std::sync::Arc;
+
+/// How often a poll checks the local cache while waiting.
+const LOCAL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How often a poll checks the shared response store while waiting.
+const STORE_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 struct PendingEntry {
     state_key: String,
@@ -26,22 +31,37 @@ struct CachedEntry {
 
 pub struct ResponseService {
     device_state_port: Arc<dyn DeviceStatePort>,
+    response_store: Arc<dyn ResponseStorePort>,
     pending: Mutex<HashMap<String, PendingEntry>>,
     cache: Mutex<HashMap<String, CachedEntry>>,
     response_ttl: Duration,
 }
 
 impl ResponseService {
-    pub fn new(device_state_port: Arc<dyn DeviceStatePort>, response_ttl: Duration) -> Self {
+    pub fn new(
+        device_state_port: Arc<dyn DeviceStatePort>,
+        response_store: Arc<dyn ResponseStorePort>,
+        response_ttl: Duration,
+    ) -> Self {
         Self {
             device_state_port,
+            response_store,
             pending: Mutex::new(HashMap::new()),
             cache: Mutex::new(HashMap::new()),
             response_ttl,
         }
     }
 
-    fn store_in_cache(&self, response: CachedResponse) {
+    /// Park a response for polling: in the local cache, and in the shared
+    /// store so that a poll landing on another instance also finds it.
+    fn park_for_polling(&self, response: CachedResponse) {
+        let store = self.response_store.clone();
+        let shared = response.clone();
+        let ttl = self.response_ttl.as_secs();
+        tokio::spawn(async move {
+            store.save(&shared, ttl).await;
+        });
+
         let entry = CachedEntry {
             expires_at: Instant::now() + self.response_ttl,
             response,
@@ -50,6 +70,17 @@ impl ResponseService {
             .lock()
             .unwrap()
             .insert(entry.response.request_id.clone(), entry);
+    }
+
+    fn load_from_cache(&self, request_id: &str) -> Option<CachedResponse> {
+        let mut map = self.cache.lock().unwrap();
+        if let Some(entry) = map.get(request_id) {
+            if entry.expires_at > Instant::now() {
+                return Some(entry.response.clone());
+            }
+            map.remove(request_id);
+        }
+        None
     }
 }
 
@@ -95,42 +126,42 @@ impl ResponseUseCase for ResponseService {
             info!("Response ready for requestId: {}", cached.request_id);
 
             if e.tx.send(cached.clone()).is_err() {
-                // Receiver was dropped (HTTP handler timed out); park in cache.
-                self.store_in_cache(cached);
+                // Receiver was dropped (HTTP handler timed out); park for polling.
+                self.park_for_polling(cached);
             }
         } else {
             // No sync waiter — this can happen when a pod restarts and reuses a
-            // topic that still has responses from the previous session.
-            // TODO: forward undeliverable responses to a shared durable store
-            // (e.g. a dedicated Kafka topic) so clients can reconnect and
-            // retrieve the result of a request that outlived its original pod.
+            // topic that still has responses from the previous session. Parking
+            // it in the shared store lets the client's polls find it on any pod.
             warn!(
-                "No pending entry for requestId: {}, caching for polling",
+                "No pending entry for requestId: {}, parking for polling",
                 cached.request_id
             );
-            self.store_in_cache(cached);
+            self.park_for_polling(cached);
         }
     }
 
     async fn wait_for_response(&self, request_id: &str, timeout_ms: u64) -> Option<CachedResponse> {
-        // TODO: cache is in-memory — async GET polling requires sticky sessions in the load
-        // balancer, otherwise a poll landing on a different instance than the original POST
-        // will miss the response.
+        // Responses arrive on the instance that sent the request (per-pod
+        // response topic), but the poll can land on any instance. Check the
+        // local cache often and the shared store less often.
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+        let mut next_store_check = tokio::time::Instant::now();
         loop {
-            {
-                let mut map = self.cache.lock().unwrap();
-                if let Some(entry) = map.get(request_id) {
-                    if entry.expires_at > Instant::now() {
-                        return Some(entry.response.clone());
-                    }
-                    map.remove(request_id);
+            if let Some(response) = self.load_from_cache(request_id) {
+                return Some(response);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= next_store_check || now >= deadline {
+                if let Some(response) = self.response_store.load(request_id).await {
+                    return Some(response);
                 }
+                next_store_check = tokio::time::Instant::now() + STORE_POLL_INTERVAL;
             }
             if tokio::time::Instant::now() >= deadline {
                 return None;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(LOCAL_POLL_INTERVAL).await;
         }
     }
 }
