@@ -52,9 +52,9 @@ impl ResponseService {
         }
     }
 
-    /// Park a response for polling: in the local cache, and in the shared
+    /// Cache a response for polling: in the local cache, and in the shared
     /// store so that a poll landing on another instance also finds it.
-    fn park_for_polling(&self, response: CachedResponse) {
+    fn cache_response(&self, response: CachedResponse) {
         let store = self.response_store.clone();
         let shared = response.clone();
         let ttl = self.response_ttl.as_secs();
@@ -126,18 +126,18 @@ impl ResponseUseCase for ResponseService {
             info!("Response ready for requestId: {}", cached.request_id);
 
             if e.tx.send(cached.clone()).is_err() {
-                // Receiver was dropped (HTTP handler timed out); park for polling.
-                self.park_for_polling(cached);
+                // Receiver was dropped (HTTP handler timed out); cache for polling.
+                self.cache_response(cached);
             }
         } else {
             // No sync waiter — this can happen when a pod restarts and reuses a
-            // topic that still has responses from the previous session. Parking
+            // topic that still has responses from the previous session. Caching
             // it in the shared store lets the client's polls find it on any pod.
             warn!(
-                "No pending entry for requestId: {}, parking for polling",
+                "No pending entry for requestId: {}, caching for polling",
                 cached.request_id
             );
-            self.park_for_polling(cached);
+            self.cache_response(cached);
         }
     }
 

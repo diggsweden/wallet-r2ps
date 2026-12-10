@@ -152,7 +152,7 @@ async fn response_ready_without_state_jws_skips_device_state() {
 }
 
 #[tokio::test]
-async fn response_parked_on_one_instance_is_returned_by_a_poll_on_another() {
+async fn response_cached_on_one_instance_is_returned_by_a_poll_on_another() {
     let (_store, a, b) = make_instances();
     // Instance A sent the request; its sync wait timed out (receiver dropped).
     drop(a.register_pending("req-1", "device-1", 100));
@@ -167,7 +167,7 @@ async fn response_parked_on_one_instance_is_returned_by_a_poll_on_another() {
 }
 
 #[tokio::test]
-async fn response_parked_without_pending_entry_is_shared() {
+async fn response_cached_without_pending_entry_is_shared() {
     let (store, a, _b) = make_instances();
     // No pending entry, e.g. a response left on the topic from before a restart.
     a.response_ready(worker_response(None));
