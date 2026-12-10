@@ -5,11 +5,9 @@
 use crate::application::service::state_init_service::StateInitService;
 use crate::domain::StateInitRequest;
 use crate::infrastructure::KafkaConfig;
-use crate::infrastructure::kafka_propagation::KafkaHeaderExtractor;
-use opentelemetry::global;
+use crate::infrastructure::adapters::incoming::dispatch::{Dispatcher, Item};
+use rdkafka::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer};
-use rdkafka::message::BorrowedMessage;
-use rdkafka::{ClientConfig, Message};
 use serde_json::from_slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,11 +29,24 @@ impl StateInitRequestKafkaReceiver {
         }
     }
 
-    pub fn start_worker_thread(&self, config: Arc<KafkaConfig>) -> JoinHandle<()> {
+    /// Spawns one consumer thread polling `state-init-requests` and
+    /// `num_workers` threads executing the requests. See [`Dispatcher`].
+    pub fn start(
+        &self,
+        config: Arc<KafkaConfig>,
+        num_workers: usize,
+        queue_depth: usize,
+    ) -> Vec<JoinHandle<()>> {
         let state_init_service = self.state_init_service.clone();
+        let (dispatcher, mut handles) = Dispatcher::spawn(
+            "state-init-requests",
+            num_workers,
+            queue_depth,
+            move |item| process_item(item, state_init_service.as_ref()),
+        );
         let running = self.running.clone();
 
-        spawn(move || {
+        handles.push(spawn(move || {
             let consumer: BaseConsumer = ClientConfig::new()
                 .set("bootstrap.servers", &config.bootstrap_servers)
                 .set("broker.address.family", &config.broker_address_family)
@@ -47,7 +58,8 @@ impl StateInitRequestKafkaReceiver {
                 .set("partition.assignment.strategy", "cooperative-sticky")
                 .set("enable.auto.commit", "true")
                 .set("auto.offset.reset", "earliest")
-                .set("fetch.wait.max.ms", "500")
+                // See r2ps_request_kafka_message_receiver.
+                .set("fetch.wait.max.ms", "50")
                 .set("session.timeout.ms", "6000")
                 .set("heartbeat.interval.ms", "2000")
                 .set("max.poll.interval.ms", "300000")
@@ -65,7 +77,10 @@ impl StateInitRequestKafkaReceiver {
 
             while running.load(Ordering::Relaxed) {
                 match consumer.poll(Duration::from_millis(100)) {
-                    Some(Ok(msg)) => process_message(&msg, state_init_service.as_ref()),
+                    Some(Ok(msg)) => match Item::from_message(&msg) {
+                        Some(item) => dispatcher.dispatch(item),
+                        None => warn!("Empty state init request payload"),
+                    },
                     Some(Err(e)) => {
                         error!("Kafka error on state-init-requests: {}", e);
                     }
@@ -78,43 +93,33 @@ impl StateInitRequestKafkaReceiver {
             debug!("Unsubscribing from state-init-requests...");
             consumer.unsubscribe();
             drop(consumer);
+            drop(dispatcher);
             debug!("State init consumer shutdown complete");
-        })
+        }));
+
+        handles
     }
 }
 
-/// Per-message handler mirroring r2ps_request_kafka_message_receiver:
-/// extract W3C tracecontext from headers so the consumer span becomes a
-/// child of the bff producer's trace.
-fn process_message(msg: &BorrowedMessage<'_>, state_init_service: &StateInitService) {
-    let span = tracing::info_span!("process_state_init_kafka");
-    let parent_ctx = global::get_text_map_propagator(|propagator| {
-        propagator.extract(&KafkaHeaderExtractor(msg.headers()))
-    });
-    if let Err(err) = span.set_parent(parent_ctx) {
+/// Per-message handler mirroring r2ps_request_kafka_message_receiver: the
+/// span becomes a child of the bff producer's trace.
+fn process_item(item: Item, state_init_service: &StateInitService) {
+    let span = tracing::info_span!("process_state_init_kafka", partition = item.partition);
+    if let Err(err) = span.set_parent(item.parent_ctx) {
         tracing::warn!(?err, "Failed to set parent_ctx");
     }
     let _enter = span.enter();
 
-    let payload = match msg.payload() {
-        Some(bytes) => bytes,
-        None => {
-            warn!("Empty state init request payload");
-            return;
-        }
-    };
-
-    let state_init_request: StateInitRequest = match from_slice(payload) {
+    let state_init_request: StateInitRequest = match from_slice(&item.payload) {
         Ok(req) => req,
         Err(e) => {
             error!("Failed to deserialize state init request: {:?}", e);
-            error!("Payload: {:?}", String::from_utf8_lossy(payload));
+            error!("Payload: {:?}", String::from_utf8_lossy(&item.payload));
             return;
         }
     };
 
-    let key = msg.key_view::<str>().unwrap();
-    debug!("Received state init request: key='{:?}'", key);
+    debug!("Received state init request: key='{:?}'", item.key);
 
     match state_init_service.initialize(state_init_request) {
         Ok(request_id) => {

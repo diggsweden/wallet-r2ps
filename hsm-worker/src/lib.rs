@@ -35,18 +35,31 @@ pub fn run() {
     let worker_use_case: Arc<dyn WorkerRequestUseCase + Send + Sync> = Arc::new(worker_service);
     let state_init_service = Arc::new(state_init_service);
 
-    // start request worker
+    // start request consumer and workers
     let worker_kafka_receiver = WorkerRequestKafkaReceiver::new(worker_use_case, running.clone());
-    let join_handle = worker_kafka_receiver.start_worker_thread(kafka_config.clone());
+    let mut handles = worker_kafka_receiver.start(
+        kafka_config.clone(),
+        kafka_config.request_worker_tasks,
+        kafka_config.request_worker_queue_depth,
+    );
 
-    // start state init request worker
+    // start state init request consumer and workers
     let state_init_receiver =
         StateInitRequestKafkaReceiver::new(state_init_service, running.clone());
-    let state_init_handle = state_init_receiver.start_worker_thread(kafka_config.clone());
+    handles.extend(state_init_receiver.start(
+        kafka_config.clone(),
+        kafka_config.state_init_worker_tasks,
+        kafka_config.state_init_worker_queue_depth,
+    ));
 
-    info!("HSM worker started");
+    info!(
+        request_workers = kafka_config.request_worker_tasks,
+        state_init_workers = kafka_config.state_init_worker_tasks,
+        "HSM worker started"
+    );
 
-    // wait until both worker threads finish
-    let _ = join_handle.join();
-    let _ = state_init_handle.join();
+    // wait until all consumer and worker threads finish
+    for handle in handles {
+        let _ = handle.join();
+    }
 }

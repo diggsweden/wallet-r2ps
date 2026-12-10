@@ -48,6 +48,11 @@ fn make_kafka_config(bootstrap: &str) -> KafkaConfig {
         broker_address_family: "v4".to_string(),
         group_id: format!("it-{}", uuid::Uuid::new_v4()),
         group_instance_id: format!("it-{}", uuid::Uuid::new_v4()),
+        request_worker_tasks: 2,
+        request_worker_queue_depth: 8,
+        state_init_worker_tasks: 2,
+        state_init_worker_queue_depth: 8,
+        producer_linger_ms: 5,
     }
 }
 
@@ -220,7 +225,7 @@ async fn test_worker_consumer_receives_and_calls_use_case() {
         capturing.clone() as Arc<dyn WorkerRequestUseCase + Send + Sync>,
         running.clone(),
     );
-    let handle = receiver.start_worker_thread(config);
+    let handles = receiver.start(config, 2, 8);
 
     // Give consumer time to subscribe and join group
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -266,7 +271,9 @@ async fn test_worker_consumer_receives_and_calls_use_case() {
 
     // Shutdown
     running.store(false, Ordering::Relaxed);
-    handle.join().expect("consumer thread panicked");
+    for handle in handles {
+        handle.join().expect("consumer thread panicked");
+    }
 }
 
 #[tokio::test]
@@ -337,7 +344,7 @@ async fn test_state_init_consumer_receives_and_processes() {
 
     let running = Arc::new(AtomicBool::new(true));
     let receiver = StateInitRequestKafkaReceiver::new(state_init_service, running.clone());
-    let handle = receiver.start_worker_thread(config);
+    let handles = receiver.start(config, 2, 8);
 
     // Give consumer time to subscribe
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -414,7 +421,9 @@ async fn test_state_init_consumer_receives_and_processes() {
 
     // Shutdown
     running.store(false, Ordering::Relaxed);
-    handle.join().expect("state-init consumer thread panicked");
+    for handle in handles {
+        handle.join().expect("state-init consumer thread panicked");
+    }
 }
 
 // ── Worker round-trip test ───────────────────────────────────────────────────
@@ -535,7 +544,7 @@ async fn test_worker_kafka_round_trip() {
         worker_service as Arc<dyn WorkerRequestUseCase + Send + Sync>,
         running.clone(),
     );
-    let handle = receiver.start_worker_thread(config);
+    let handles = receiver.start(config, 2, 8);
 
     // Give consumer time to subscribe
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -675,5 +684,7 @@ async fn test_worker_kafka_round_trip() {
 
     // Shutdown
     running.store(false, Ordering::Relaxed);
-    handle.join().expect("consumer thread panicked");
+    for handle in handles {
+        handle.join().expect("consumer thread panicked");
+    }
 }
