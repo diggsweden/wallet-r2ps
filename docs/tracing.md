@@ -93,6 +93,7 @@ Then check Jaeger:
 
 - UI: <http://localhost:16686> — search service `wallet-bff`, expand any
   trace; expect 3 spans across `wallet-bff` and `hsm-worker`.
+
 - API one-liner that confirms every recent trace spans both services:
 
   ```bash

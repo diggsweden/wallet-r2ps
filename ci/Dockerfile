@@ -46,10 +46,6 @@ WORKDIR /build
 COPY --chown=verify:verify .mise.toml ./
 RUN mise trust && mise install
 
-# Clone devbase-check into the location just verify expects
-RUN git clone --depth 1 https://github.com/diggsweden/devbase-check \
-    /home/verify/.local/share/devbase-check
-
 # Source is mounted here at runtime; entrypoint clones a clean copy for checks
 WORKDIR /src
 COPY --chown=verify:verify ci/run.sh /usr/local/bin/run.sh
