@@ -5,12 +5,6 @@
 # Quality checks and automation for wallet-r2ps
 # Run 'just' to see available commands
 
-devtools_repo := env("DEVBASE_CHECK_REPO", "https://github.com/diggsweden/devbase-check")
-devtools_dir := env("XDG_DATA_HOME", env("HOME") + "/.local/share") + "/devbase-check"
-lint := devtools_dir + "/linters"
-rust_lint := devtools_dir + "/linters/rust"
-colors := devtools_dir + "/utils/colors.sh"
-
 # Rust crate directories
 crates := "hsm-worker wallet-bff"
 
@@ -26,8 +20,8 @@ NC := "\\033[0m"
 
 # Display available recipes
 default:
-    @printf "{{CYAN_BOLD}} wallet-r2ps{{NC}}\n\n"
-    @printf "Quick start: {{GREEN}}just setup-devtools{{NC}} | {{BLUE}}just verify{{NC}}\n\n"
+    @printf "{{ CYAN_BOLD }} wallet-r2ps{{ NC }}\n\n"
+    @printf "Quick start: {{ GREEN }}just setup-devtools{{ NC }} | {{ BLUE }}just verify{{ NC }}\n\n"
     @just --list --unsorted
 
 # ==================================================================================== #
@@ -36,27 +30,26 @@ default:
 
 # ▪ Install devtools and tools
 [group('setup')]
-install: setup-devtools tools-install
+install: tools-install
 
-# ▪ Setup devtools (clone on first run, then delegate to devbase-check)
+# ▪ Install the pinned development tools
 [group('setup')]
 setup-devtools:
-    @[ -d "{{devtools_dir}}" ] || { mkdir -p "$(dirname "{{devtools_dir}}")" && git clone --depth 1 "{{devtools_repo}}" "{{devtools_dir}}"; }
-    @"{{devtools_dir}}/scripts/setup.sh" "{{devtools_repo}}" "{{devtools_dir}}"
+    @mise install
 
-# ▪ Force-update devtools to latest release tag (or --ref <branch/tag/sha>)
+# ▪ Reinstall the reviewed development-tool pins
 [group('setup')]
-update-devtools *ARGS:
-    @"{{devtools_dir}}/scripts/update.sh" "{{devtools_dir}}" {{ ARGS }}
+update-devtools:
+    @mise install
 
 # Check required tools are installed
 [group('setup')]
-check-tools: _ensure-devtools
-    @{{devtools_dir}}/scripts/check-tools.sh --check-devtools mise git just cargo rumdl yamlfmt actionlint gitleaks shellcheck shfmt gommitlint reuse hadolint
+check-tools:
+    @mise exec -- nanolinter check-tools --required-for-plan
 
 # Install tools via mise
 [group('setup')]
-tools-install: _ensure-devtools
+tools-install:
     @mise install
 
 # ==================================================================================== #
@@ -65,8 +58,8 @@ tools-install: _ensure-devtools
 
 # ▪ Run all checks (linters + tests)
 [group('verify')]
-verify: _ensure-devtools check-tools
-    @{{devtools_dir}}/scripts/verify.sh
+verify: check-tools
+    @mise exec -- nanolinter verify
     @just cargo-audit
     @just test
 
@@ -76,58 +69,58 @@ verify: _ensure-devtools check-tools
 
 # ▪ Run all linters with summary
 [group('lint')]
-lint-all: _ensure-devtools
-    @{{devtools_dir}}/scripts/verify.sh
+lint-all:
+    @mise exec -- nanolinter verify
 
 # Validate version control
 [group('lint')]
 lint-version-control:
-    @{{lint}}/version-control.sh
+    @mise exec -- nanolinter lint version-control
 
 # Validate commit messages
 [group('lint')]
 lint-commits:
-    @{{lint}}/commits.sh
+    @mise exec -- nanolinter lint commits
 
 # Scan for secrets
 [group('lint')]
 lint-secrets:
-    @{{lint}}/secrets.sh
+    @mise exec -- nanolinter lint secrets
 
 # Lint YAML files
 [group('lint')]
 lint-yaml:
-    @{{lint}}/yaml.sh check
+    @mise exec -- nanolinter lint yaml
 
 # Lint markdown files
 [group('lint')]
 lint-markdown:
-    @{{lint}}/markdown.sh check "MD013,MD041,MD033"
+    @mise exec -- nanolinter lint markdown
 
 # Lint shell scripts
 [group('lint')]
 lint-shell:
-    @{{lint}}/shell.sh
+    @mise exec -- nanolinter lint shell
 
 # Check shell formatting
 [group('lint')]
 lint-shell-fmt:
-    @{{lint}}/shell-fmt.sh check
+    @mise exec -- nanolinter lint shell-format
 
 # Lint GitHub Actions
 [group('lint')]
 lint-actions:
-    @{{lint}}/github-actions.sh
+    @mise exec -- nanolinter lint actions
 
 # Check license compliance
 [group('lint')]
 lint-license:
-    @{{lint}}/license.sh
+    @mise exec -- nanolinter lint license
 
 # Lint containers
 [group('lint')]
 lint-container:
-    @{{lint}}/container.sh
+    @mise exec -- nanolinter lint container
 
 # Skip XML linting (no XML files in this Rust project)
 [group('lint')]
@@ -137,17 +130,17 @@ lint-xml:
 # Run all Rust linters (clippy; rustfmt check is a separate recipe)
 [group('lint')]
 lint-rust: _rust-toolchain-ready
-    @{{rust_lint}}/lint.sh
+    @mise exec -- nanolinter lint rust-clippy
 
 # Run cargo clippy only (alternative entry point parallel to lint-rust)
 [group('lint')]
 lint-rust-clippy: _rust-toolchain-ready
-    @{{rust_lint}}/clippy.sh
+    @mise exec -- nanolinter lint rust-clippy
 
-# Check Rust formatting (delegates to devbase-check; uses --all for workspace)
+# Check Rust workspace formatting through Nanolinter
 [group('lint')]
 lint-rust-fmt: _rust-toolchain-ready
-    @{{rust_lint}}/format.sh check
+    @mise exec -- nanolinter lint rust-format
 
 # ==================================================================================== #
 # LINT-FIX - Auto-fix code issues
@@ -155,40 +148,40 @@ lint-rust-fmt: _rust-toolchain-ready
 
 # ▪ Fix all auto-fixable issues
 [group('lint-fix')]
-lint-fix: _ensure-devtools lint-yaml-fix lint-markdown-fix lint-shell-fmt-fix lint-rust-fmt-fix
+lint-fix: lint-yaml-fix lint-markdown-fix lint-shell-fmt-fix lint-rust-fmt-fix
     #!/usr/bin/env bash
-    source "{{colors}}"
-    just_success "All auto-fixes completed"
+    set -euo pipefail
+    printf '%s\n' "All auto-fixes completed"
 
 # Fix YAML formatting
 [group('lint-fix')]
 lint-yaml-fix:
-    @{{lint}}/yaml.sh fix
+    @mise exec -- nanolinter lint yaml --fix
 
 # Fix markdown formatting
 [group('lint-fix')]
 lint-markdown-fix:
-    @{{lint}}/markdown.sh fix "MD013,MD041,MD033"
+    @mise exec -- nanolinter lint markdown --fix
 
 # Fix shell formatting
 [group('lint-fix')]
 lint-shell-fmt-fix:
-    @{{lint}}/shell-fmt.sh fix
+    @mise exec -- nanolinter lint shell-format --fix
 
 # Fix Rust formatting
 [group('lint-fix')]
 lint-rust-fmt-fix: _rust-toolchain-ready
-    @{{rust_lint}}/format.sh fix
+    @mise exec -- nanolinter lint rust-format --fix
 
 # ==================================================================================== #
 # SECURITY - Dependency auditing
 # ==================================================================================== #
 
-# Audit crate dependencies. Named `cargo-audit` so verify.sh skips it —
+# Audit crate dependencies. Also available as a dedicated check —
 # audit is slow and shouldn't gate `just lint-all`.
 [group('security')]
 cargo-audit: _rust-toolchain-ready
-    @{{rust_lint}}/audit.sh
+    @mise exec -- nanolinter lint rust-audit
 
 # ==================================================================================== #
 # TEST - Run tests
@@ -199,38 +192,32 @@ cargo-audit: _rust-toolchain-ready
 test:
     #!/usr/bin/env bash
     set -euo pipefail
-    source "{{colors}}"
     cargo test --workspace --exclude integration-load-tests --lib 2>&1
-    just_success "All unit-tests are passing"
-
+    printf '%s\n' "All unit-tests are passing"
 
 # Run unit tests and integration tests (no external dependencies)
 [group('test')]
 test-all:
     #!/usr/bin/env bash
     set -euo pipefail
-    source "{{colors}}"
     cargo test --workspace --exclude integration-load-tests 2>&1
-    just_success "All unit and integration tests are passing"
+    printf '%s\n' "All unit and integration tests are passing"
 
 # Run testcontainer integration tests (requires Docker)
 [group('test')]
 test-containers:
     #!/usr/bin/env bash
     set -euo pipefail
-    source "{{colors}}"
     cargo test --workspace --exclude integration-load-tests --features hsm-worker/testcontainers,wallet-bff/testcontainers -- --test-threads=1 2>&1
-    just_success "All testcontainer tests are passing"
+    printf '%s\n' "All testcontainer tests are passing"
 
 # Run all tests (requires Docker and SoftHSM)
 [group('test')]
 test-full:
     #!/usr/bin/env bash
     set -euo pipefail
-    source "{{colors}}"
     cargo test --workspace --exclude integration-load-tests --features hsm-worker/testcontainers,wallet-bff/testcontainers -- --include-ignored --test-threads=1 2>&1
-    just_success "The full test suite is passing"
-
+    printf '%s\n' "The full test suite is passing"
 
 # ==================================================================================== #
 # BUILD - Build project
@@ -241,34 +228,28 @@ test-full:
 build:
     #!/usr/bin/env bash
     set -euo pipefail
-    source "{{colors}}"
-    just_header "Building" "cargo build --release"
-    for crate in {{crates}}; do
+    printf '%s\n' "Building" "cargo build --release"
+    for crate in {{ crates }}; do
         printf "  %s ... " "$crate"
         cargo build --release --manifest-path "$crate/Cargo.toml"
         printf "\033[32m✓\033[0m\n"
     done
-    just_success "Build completed"
+    printf '%s\n' "Build completed"
 
 # Clean build artifacts for all crates
 [group('build')]
 clean:
     #!/usr/bin/env bash
     set -euo pipefail
-    source "{{colors}}"
-    just_header "Cleaning" "cargo clean"
-    for crate in {{crates}}; do
+    printf '%s\n' "Cleaning" "cargo clean"
+    for crate in {{ crates }}; do
         cargo clean --manifest-path "$crate/Cargo.toml"
     done
-    just_success "Clean completed"
+    printf '%s\n' "Clean completed"
 
 # ==================================================================================== #
 # INTERNAL
 # ==================================================================================== #
-
-[private]
-_ensure-devtools:
-    @just setup-devtools
 
 # mise's core:rust skips rust-toolchain.toml's `components` — add them.
 [private]
