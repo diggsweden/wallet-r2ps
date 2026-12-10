@@ -5,12 +5,11 @@
 use crate::application::WorkerRequestUseCase;
 use crate::domain::HsmWorkerRequest;
 use crate::infrastructure::KafkaConfig;
-use crate::infrastructure::kafka_propagation::KafkaHeaderExtractor;
+use crate::infrastructure::adapters::incoming::dispatch::{Dispatcher, Item};
 use opentelemetry::global;
 use opentelemetry::metrics::Counter;
+use rdkafka::ClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer};
-use rdkafka::message::BorrowedMessage;
-use rdkafka::{ClientConfig, Message};
 use serde_json::from_slice;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -49,11 +48,23 @@ impl WorkerRequestKafkaReceiver {
         }
     }
 
-    pub fn start_worker_thread(&self, config: Arc<KafkaConfig>) -> JoinHandle<()> {
+    /// Spawns one consumer thread polling `hsm-requests` and `num_workers`
+    /// threads executing the requests. See [`Dispatcher`] for why messages
+    /// are routed by partition.
+    pub fn start(
+        &self,
+        config: Arc<KafkaConfig>,
+        num_workers: usize,
+        queue_depth: usize,
+    ) -> Vec<JoinHandle<()>> {
         let worker_use_case = self.worker_use_case.clone();
+        let (dispatcher, mut handles) =
+            Dispatcher::spawn("hsm-requests", num_workers, queue_depth, move |item| {
+                process_item(item, worker_use_case.as_ref())
+            });
         let running = self.running.clone();
 
-        spawn(move || {
+        handles.push(spawn(move || {
             let consumer: BaseConsumer = ClientConfig::new()
                 .set("bootstrap.servers", &config.bootstrap_servers)
                 .set("broker.address.family", &config.broker_address_family)
@@ -65,13 +76,16 @@ impl WorkerRequestKafkaReceiver {
                 .set("partition.assignment.strategy", "cooperative-sticky")
                 .set("enable.auto.commit", "true")
                 .set("auto.offset.reset", "earliest")
-                .set("fetch.wait.max.ms", "500")
+                // Short enough that idle partitions don't stall the fetch,
+                // long enough to coalesce a burst. Keep fetch.min.bytes at
+                // its default of 1: raising it starves the consumer when the
+                // arrival rate is below fetch.min.bytes / fetch.wait.max.ms.
+                .set("fetch.wait.max.ms", "50")
                 .set("session.timeout.ms", "6000") // Default: 45000ms
                 .set("heartbeat.interval.ms", "2000") // Default: 3000ms
                 .set("max.poll.interval.ms", "300000")
                 .set("connections.max.idle.ms", "540000")
                 .set("metadata.max.age.ms", "5000")
-                .set("partition.assignment.strategy", "cooperative-sticky") // Default: 300000ms
                 .create()
                 .expect("Consumer creation failed");
 
@@ -84,7 +98,10 @@ impl WorkerRequestKafkaReceiver {
 
             while running.load(Ordering::Relaxed) {
                 match consumer.poll(Duration::from_millis(100)) {
-                    Some(Ok(msg)) => process_message(&msg, worker_use_case.as_ref()),
+                    Some(Ok(msg)) => match Item::from_message(&msg) {
+                        Some(item) => dispatcher.dispatch(item),
+                        None => warn!("Empty message payload"),
+                    },
                     Some(Err(e)) => {
                         error!("Kafka error: {}", e);
                     }
@@ -96,50 +113,40 @@ impl WorkerRequestKafkaReceiver {
             debug!("Unsubscribing...");
             consumer.unsubscribe();
             drop(consumer);
+            // Dropping the dispatcher closes the worker channels; workers
+            // finish what is queued and exit.
+            drop(dispatcher);
             debug!("Consumer shutdown complete");
-        })
+        }));
+
+        handles
     }
 }
 
-/// Per-message handler. Builds an OTel span exported via the
-/// tracing-opentelemetry layer (see `infrastructure::telemetry`). We
-/// extract the W3C tracecontext from the message's headers (injected
-/// by the bff producer) and set it as the span's parent so the
-/// consumer span becomes a child of the bff request trace.
-fn process_message(
-    msg: &BorrowedMessage<'_>,
-    worker_use_case: &(dyn WorkerRequestUseCase + Send + Sync),
-) {
-    let span = tracing::info_span!("process_request_kafka");
-    let parent_ctx = global::get_text_map_propagator(|propagator| {
-        propagator.extract(&KafkaHeaderExtractor(msg.headers()))
-    });
-    if let Err(err) = span.set_parent(parent_ctx) {
+/// Per-message handler, run on a worker thread. Builds an OTel span
+/// exported via the tracing-opentelemetry layer (see
+/// `infrastructure::telemetry`). The W3C tracecontext was extracted from
+/// the message's headers (injected by the bff producer) on the consumer
+/// thread, so the span becomes a child of the bff request trace.
+fn process_item(item: Item, worker_use_case: &(dyn WorkerRequestUseCase + Send + Sync)) {
+    let span = tracing::info_span!("process_request_kafka", partition = item.partition);
+    if let Err(err) = span.set_parent(item.parent_ctx) {
         tracing::warn!(?err, "Failed to set parent_ctx");
     }
     let _enter = span.enter();
 
     requests_counter().add(1, &[]);
 
-    let payload = match msg.payload() {
-        Some(bytes) => bytes,
-        None => {
-            warn!("Empty message payload");
-            return;
-        }
-    };
-
-    let hsm_worker_request: HsmWorkerRequest = match from_slice(payload) {
+    let hsm_worker_request: HsmWorkerRequest = match from_slice(&item.payload) {
         Ok(req) => req,
         Err(e) => {
             error!("Failed to deserialize JSON: {:?}", e);
-            error!("Payload: {:?}", String::from_utf8_lossy(payload));
+            error!("Payload: {:?}", String::from_utf8_lossy(&item.payload));
             return;
         }
     };
 
-    let key = msg.key_view::<str>().unwrap();
-    debug!("Received message: key={:?}", key);
+    debug!("Received message: key={:?}", item.key);
 
     match worker_use_case.execute(hsm_worker_request) {
         Ok(request_id) => {

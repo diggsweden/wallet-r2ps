@@ -10,8 +10,7 @@ use crate::infrastructure::KafkaConfig;
 use crate::infrastructure::kafka_propagation::KafkaHeaderInjector;
 use opentelemetry::global;
 use rdkafka::ClientConfig;
-use rdkafka::producer::{BaseProducer, BaseRecord};
-use std::time::Duration;
+use rdkafka::producer::{BaseRecord, DefaultProducerContext, ThreadedProducer};
 use tracing::{Span, debug, error};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
@@ -24,15 +23,18 @@ fn tracecontext_headers() -> rdkafka::message::OwnedHeaders {
 }
 
 pub struct StateInitResponseKafkaMessageSender {
-    producer: BaseProducer,
+    // ThreadedProducer serves delivery reports on its own thread, so
+    // send() only enqueues and never blocks the worker that calls it.
+    producer: ThreadedProducer<DefaultProducerContext>,
 }
 
 impl StateInitResponseKafkaMessageSender {
     pub fn new(config: &KafkaConfig) -> Self {
-        let producer: BaseProducer = ClientConfig::new()
+        let producer: ThreadedProducer<DefaultProducerContext> = ClientConfig::new()
             .set("bootstrap.servers", &config.bootstrap_servers)
             .set("broker.address.family", &config.broker_address_family)
             .set("message.timeout.ms", "5000")
+            .set("linger.ms", config.producer_linger_ms.to_string())
             .create()
             .expect("State init response producer creation failed");
 
@@ -73,9 +75,6 @@ impl StateInitResponseSpiPort for StateInitResponseKafkaMessageSender {
                 Err(StateInitResponseError::ConnectionError)
             }
         }?;
-
-        // Poll producer to handle delivery reports
-        self.producer.poll(Duration::from_millis(100));
 
         Ok(())
     }
