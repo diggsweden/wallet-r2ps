@@ -72,7 +72,7 @@ impl ResponseService {
             .insert(entry.response.request_id.clone(), entry);
     }
 
-    fn load_from_cache(&self, request_id: &str) -> Option<CachedResponse> {
+    fn load_from_local_cache(&self, request_id: &str) -> Option<CachedResponse> {
         let mut map = self.cache.lock().unwrap();
         if let Some(entry) = map.get(request_id) {
             if entry.expires_at > Instant::now() {
@@ -148,7 +148,7 @@ impl ResponseUseCase for ResponseService {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
         let mut next_store_check = tokio::time::Instant::now();
         loop {
-            if let Some(response) = self.load_from_cache(request_id) {
+            if let Some(response) = self.load_from_local_cache(request_id) {
                 return Some(response);
             }
             let now = tokio::time::Instant::now();
