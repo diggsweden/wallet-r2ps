@@ -1,0 +1,76 @@
+# SPDX-FileCopyrightText: 2025 diggsweden/wallet-r2ps
+#
+# SPDX-License-Identifier: CC0-1.0
+
+# Artifacts Configuration for wallet-r2ps
+# Defines what to build and where to publish.
+#
+# Pattern B (compiled-native): the Containerfile is the build environment
+# (build-mode: container-first). sbom-cargo.yml emits a manifest-derived SBOM
+# only; the actual cargo build happens inside each service's multi-stage
+# Containerfile, which is also where native deps live. See
+# https://github.com/diggsweden/forge-ci/blob/main/docs/ecosystems.md
+# for the full framing.
+#
+# Workspace-level cargo test (with testcontainers features) runs separately
+# via .github/workflows/test.yml from pullrequest-workflow.yml. Per-artefact
+# tests would re-run the full workspace twice and miss the required features.
+
+# The container images are signed keyless with Sigstore, and each carries
+# SBOM and SLSA provenance attestations. The release files keep their
+# OpenPGP .asc signatures, made with the key in RELEASE_GPG_PRIVATE_KEY.
+sign:
+  method: sigstore
+  files-method: gpg
+
+# The release commit and the final tag are signed with the GPG key in
+# RELEASE_GPG_PRIVATE_KEY, as before.
+git-signing:
+  method: gpg
+
+artifacts:
+  # The Cargo workspace is one artifact: its version is the
+  # [workspace.package] version of the root Cargo.toml, and Cargo.lock and
+  # rust-toolchain.toml live beside it.
+  - name: wallet-r2ps
+    project-type: cargo
+    working-directory: .
+    config:
+      build-mode: container-first
+
+containers:
+  - name: hsm-worker
+    from: [wallet-r2ps]
+    image-name: diggsweden/wallet-r2ps/hsm-worker
+    container-file: hsm-worker/Containerfile
+    context: .
+    target: runtime
+    platforms: linux/amd64,linux/arm64
+    extract:
+      binary:
+        target: export-binary
+        names: [hsm-worker, digg-hsm-keytool]
+
+  - name: wallet-bff
+    from: [wallet-r2ps]
+    image-name: diggsweden/wallet-r2ps/wallet-bff
+    container-file: wallet-bff/Containerfile
+    context: .
+    target: runtime
+    platforms: linux/amd64,linux/arm64
+    extract:
+      binary:
+        target: export-binary
+        names: [wallet-bff]
+
+  - name: integration-load-tests
+    from: [wallet-r2ps]
+    image-name: diggsweden/wallet-r2ps/integration-load-tests
+    container-file: integration-load-tests/Containerfile
+    context: .
+    target: runtime
+    platforms: linux/amd64,linux/arm64
+    extract:
+      binary:
+        target: export-binary
+        names: [integration-load-tests]
