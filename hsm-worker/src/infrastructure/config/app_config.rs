@@ -54,10 +54,45 @@ pub struct AppConfig {
     pub kafka_producer_linger_ms: u64,
 }
 
+/// Settings that may be supplied as a file path via `<NAME>_FILE` (e.g. vault-agent
+/// rendered secrets) instead of directly in `<NAME>`. The file wins over the plain variable.
+const FILE_BACKED_SECRETS: &[&str] = &[
+    "server_private_key",
+    "server_jws_private_key",
+    "server_jwe_private_key",
+    "server_encryption_key",
+    "opaque_server_setup",
+    "pkcs11_so_pin",
+    "pkcs11_user_pin",
+];
+
+/// Reads `<NAME>_FILE` for each name in [`FILE_BACKED_SECRETS`] via `lookup` and returns
+/// `(name, trimmed file contents)` pairs. An unreadable file is an error: silently falling
+/// back to another key source would hide a misconfigured secret mount.
+fn secrets_from_files(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<(&'static str, String)>, ConfigError> {
+    let mut out = Vec::new();
+    for name in FILE_BACKED_SECRETS {
+        let var = format!("{}_FILE", name.to_uppercase());
+        let Some(path) = lookup(&var).filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let content = std::fs::read_to_string(&path)
+            .map_err(|e| ConfigError::Message(format!("{var}: cannot read {path}: {e}")))?;
+        out.push((*name, content.trim().to_owned()));
+    }
+    Ok(out)
+}
+
 impl AppConfig {
     pub fn new() -> Result<Self, ConfigError> {
         dotenvy::dotenv().ok();
-        Config::builder()
+        let mut builder = Config::builder();
+        for (name, value) in secrets_from_files(|k| std::env::var(k).ok())? {
+            builder = builder.set_override(name, value)?;
+        }
+        builder
             .set_default("kafka_group_id", "rust-grp")?
             .set_default("kafka_group_instance_id", "consumer-1")?
             .set_default("kafka_broker_address_family", "v4")?
@@ -110,5 +145,47 @@ impl From<AppConfig> for OpaqueConfig {
             opaque_context: value.opaque_context,
             opaque_server_identifier: value.opaque_server_identifier,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn reads_secret_from_file_and_trims() {
+        let path = std::env::temp_dir().join(format!("r2ps-secret-{}", std::process::id()));
+        std::fs::write(&path, "  secret-value\n").unwrap();
+        let env = HashMap::from([(
+            "OPAQUE_SERVER_SETUP_FILE".to_owned(),
+            path.to_str().unwrap().to_owned(),
+        )]);
+        let got = secrets_from_files(|k| env.get(k).cloned()).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(
+            got,
+            vec![("opaque_server_setup", "secret-value".to_owned())]
+        );
+    }
+
+    #[test]
+    fn unset_or_empty_is_skipped() {
+        let env = HashMap::from([("SERVER_PRIVATE_KEY_FILE".to_owned(), String::new())]);
+        assert!(
+            secrets_from_files(|k| env.get(k).cloned())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_file_is_error() {
+        let env = HashMap::from([(
+            "PKCS11_USER_PIN_FILE".to_owned(),
+            "/nonexistent/pin".to_owned(),
+        )]);
+        let err = secrets_from_files(|k| env.get(k).cloned()).unwrap_err();
+        assert!(err.to_string().contains("PKCS11_USER_PIN_FILE"));
     }
 }
