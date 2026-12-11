@@ -17,7 +17,7 @@ use tokio::sync::Mutex;
 
 use wallet_bff::application::port::incoming::ResponseUseCase;
 use wallet_bff::application::port::outgoing::{
-    DeviceStatePort, NoncePort, StateInitCorrelationPort,
+    DeviceStatePort, NoncePort, ResponseStorePort, StateInitCorrelationPort,
 };
 use wallet_bff::application::service::ResponseService;
 use wallet_bff::domain::{
@@ -34,6 +34,7 @@ use wallet_bff::infrastructure::adapters::outgoing::kafka::request_sender::{
 use wallet_bff::infrastructure::adapters::outgoing::redis::SharedConnection;
 use wallet_bff::infrastructure::adapters::outgoing::redis::device_state::DeviceStateRedisAdapter;
 use wallet_bff::infrastructure::adapters::outgoing::redis::nonce::NonceRedisAdapter;
+use wallet_bff::infrastructure::adapters::outgoing::redis::response_store::ResponseStoreRedisAdapter;
 
 // ── Container helpers ────────────────────────────────────────────────────────
 
@@ -77,6 +78,31 @@ async fn test_device_state_valkey_round_trip() {
 
     let missing = adapter.load("nonexistent").await.expect("valkey up");
     assert_eq!(missing, None);
+}
+
+// A response saved by one instance can be loaded through another connection,
+// as a poll on a different pod would.
+#[tokio::test]
+#[cfg_attr(not(feature = "testcontainers"), ignore)]
+async fn test_response_store_valkey_round_trip() {
+    let (_container, url) = start_valkey().await;
+    let writer = ResponseStoreRedisAdapter::new(valkey_connection_manager(&url).await);
+    let reader = ResponseStoreRedisAdapter::new(valkey_connection_manager(&url).await);
+    let response = CachedResponse {
+        request_id: "req-shared".to_string(),
+        state_jws: Some("state.jws".to_string()),
+        outer_response_jws: Some(TypedJws::<OuterResponse>::new("outer.jws".to_string())),
+        status: Status::Ok,
+        error_message: None,
+    };
+
+    writer.save(&response, 60).await;
+    let loaded = reader.load("req-shared").await.expect("response stored");
+
+    assert_eq!(loaded.request_id, "req-shared");
+    assert_eq!(loaded.state_jws.as_deref(), Some("state.jws"));
+    assert_eq!(loaded.status, Status::Ok);
+    assert!(reader.load("missing").await.is_none());
 }
 
 // Verifies that save() passes the TTL through to Valkey: a key saved with a 1 s
@@ -450,6 +476,7 @@ async fn test_bff_kafka_round_trip() {
 
     let response_service = Arc::new(ResponseService::new(
         device_state_port.clone(),
+        Arc::new(ResponseStoreRedisAdapter::new(conn.clone())),
         Duration::from_secs(60),
     ));
 
