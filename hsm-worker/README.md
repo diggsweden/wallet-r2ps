@@ -113,6 +113,14 @@ of the server signing keypair. If the OPRF key changes, all existing client regi
 permanently invalidated. On first startup the service logs `OPAQUE_SERVER_SETUP=<base64>` — that
 value must be saved and set in the environment for all subsequent starts.
 
+### Secrets from files
+
+Each of `SERVER_PRIVATE_KEY`, `SERVER_JWS_PRIVATE_KEY`, `SERVER_JWE_PRIVATE_KEY`,
+`SERVER_ENCRYPTION_KEY`, `OPAQUE_SERVER_SETUP`, `PKCS11_SO_PIN` and `PKCS11_USER_PIN` can instead be
+supplied as a file path in `<NAME>_FILE` (e.g. `OPAQUE_SERVER_SETUP_FILE=/vault/secrets/opaque-setup`),
+for secrets rendered by vault-agent or mounted as a Secret volume. The file contents (whitespace
+trimmed) override `<NAME>`. A set but unreadable `<NAME>_FILE` aborts startup.
+
 ### opaque and server configuration
 
 Create a `.env` file with environment variables. Make sure the same values are used for opaque setup as in compose (see
