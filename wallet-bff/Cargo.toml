@@ -41,7 +41,7 @@ tower-http = { version = "0.7", features = ["trace"] }
 
 [dev-dependencies]
 uuid = { version = "=1.29.3", features = ["v4"] }
-rstest = "=0.29.0"
+rstest = "=0.29.1"
 tower = { version = "=0.5.3", features = ["util"] }
 testcontainers-modules = { version = "=0.15.0", features = ["kafka", "valkey"] }
 base64 = "=0.23.1"
