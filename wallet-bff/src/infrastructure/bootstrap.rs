@@ -18,6 +18,7 @@ use crate::infrastructure::adapters::outgoing::kafka::request_sender::{
 };
 use crate::infrastructure::adapters::outgoing::redis::{
     SharedConnection, device_state::DeviceStateRedisAdapter, nonce::NonceRedisAdapter,
+    response_store::ResponseStoreRedisAdapter,
 };
 use crate::infrastructure::config::AppConfig;
 
@@ -39,6 +40,7 @@ pub async fn run() {
     let redis_conn = Arc::new(SharedConnection::connect(config.clone()).await);
 
     let device_state_port = Arc::new(DeviceStateRedisAdapter::new(redis_conn.clone()));
+    let response_store = Arc::new(ResponseStoreRedisAdapter::new(redis_conn.clone()));
     let nonce_port = Arc::new(NonceRedisAdapter::new(redis_conn));
 
     // Kafka producers (inject per-instance response topics)
@@ -56,6 +58,7 @@ pub async fn run() {
     // Response use case
     let response_service = Arc::new(ResponseService::new(
         device_state_port.clone(),
+        response_store,
         Duration::from_secs(config.response_ttl_seconds),
     ));
 
