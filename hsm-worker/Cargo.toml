@@ -78,4 +78,4 @@ problem_details = "0.11.0"
 rstest = "=0.29.1"
 mockall = "=0.15.0"
 testcontainers-modules = { version = "=0.15.0", features = ["kafka"] }
-tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "time"] }
