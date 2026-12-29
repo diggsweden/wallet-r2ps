@@ -4,6 +4,7 @@
 
 pub mod device_state;
 pub mod nonce;
+pub mod response_store;
 
 use std::sync::Arc;
 use std::time::Duration;
